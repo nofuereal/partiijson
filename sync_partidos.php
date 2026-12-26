@@ -42,7 +42,8 @@ const TENNIS_PLAYERS = [
     'gauff',
 ];
 
-const DAYS_AHEAD_FOOTBALL = 14;  // hoy + 14 días (Europa, Libertadores, Boca/River)
+const DAYS_AHEAD_FD       = 7;   // football-data.org solo permite máx. 10 días de rango (hoy + 8 exclusive = 8)
+const DAYS_AHEAD_FOOTBALL = 14;  // hoy + 14 días para ESPN (Europa, Libertadores, Boca/River)
 const DAYS_AHEAD_EVENTS   = 35;  // hoy + 35 días (UFC, Boxeo, F1, MotoGP)
 const DAYS_AHEAD_BOXING   = 45;  // hoy + 45 días para grandes veladas de boxeo
 const COOLDOWN            = 600; // segundos entre ejecuciones HTTP
@@ -168,7 +169,7 @@ function fetchFootballData(string $token, string $apiUrl, int $nowTs, int $maxTs
     $url = $apiUrl . '?' . http_build_query([
         'competitions' => implode(',', array_keys(FD_COMPETITIONS)),
         'dateFrom'     => $today->format('Y-m-d'),
-        'dateTo'       => $today->modify('+' . (DAYS_AHEAD_FOOTBALL + 1) . ' days')->format('Y-m-d'),
+        'dateTo'       => $today->modify('+' . (DAYS_AHEAD_FD + 1) . ' days')->format('Y-m-d'),
     ]);
     $res = httpGetJson($url, ['X-Auth-Token: ' . $token], 15);
     if (!$res['ok'] || !is_array($res['data']['matches'] ?? null)) {
