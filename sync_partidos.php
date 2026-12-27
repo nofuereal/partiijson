@@ -46,6 +46,7 @@ const DAYS_AHEAD_FD       = 7;   // football-data.org solo permite máx. 10 día
 const DAYS_AHEAD_FOOTBALL = 14;  // hoy + 14 días para ESPN (Europa, Libertadores, Boca/River)
 const DAYS_AHEAD_EVENTS   = 35;  // hoy + 35 días (UFC, Boxeo, F1, MotoGP)
 const DAYS_AHEAD_BOXING   = 45;  // hoy + 45 días para grandes veladas de boxeo
+const CLUBS_CACHE_TTL     = 604800; // 7 días de caché para el diccionario de escudos `clubs`
 const COOLDOWN            = 600; // segundos entre ejecuciones HTTP
 
 $isCli = PHP_SAPI === 'cli';
@@ -212,10 +213,29 @@ function fetchFootballData(string $token, string $apiUrl, int $nowTs, int $maxTs
     return ['ok' => true, 'reason' => '', 'items' => $items];
 }
 
+function httpGetEspnScoreboard(string $baseUrl, int $nowTs, int $maxTs): array
+{
+    $from = gmdate('Ymd', $nowTs);
+    $to   = gmdate('Ymd', $maxTs);
+    $res  = httpGetJson($baseUrl . '?dates=' . $from . '-' . $to, [], 12);
+    if ($res['ok']) return $res;
+    // Respaldo automático si ESPN rechaza ?dates= con HTTP 400 en alguna liga
+    return httpGetJson($baseUrl, [], 12);
+}
+
+function normClubKey(string $raw): string
+{
+    $s = mb_strtolower(trim($raw), 'UTF-8');
+    $trans = @iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $s);
+    if (is_string($trans) && $trans !== '') $s = $trans;
+    $s = (string) preg_replace('/[^a-z0-9\s]/', ' ', $s);
+    return trim((string) preg_replace('/\s+/', ' ', $s));
+}
+
 function fetchEspnSoccer(string $slug, array $meta, int $nowTs, int $maxTs): array
 {
     $url = "https://site.api.espn.com/apis/site/v2/sports/soccer/{$slug}/scoreboard";
-    $res = httpGetJson($url);
+    $res = httpGetEspnScoreboard($url, $nowTs, $maxTs);
     if (!$res['ok']) return ['ok' => false, 'reason' => $res['error'], 'items' => []];
 
     $items = [];
@@ -266,7 +286,7 @@ function fetchEspnSoccer(string $slug, array $meta, int $nowTs, int $maxTs): arr
 function fetchEspnUfc(int $nowTs, int $maxTs): array
 {
     $url = "https://site.api.espn.com/apis/site/v2/sports/mma/ufc/scoreboard";
-    $res = httpGetJson($url);
+    $res = httpGetEspnScoreboard($url, $nowTs, $maxTs);
     if (!$res['ok']) return ['ok' => false, 'reason' => $res['error'], 'items' => []];
 
     $items = [];
@@ -298,7 +318,7 @@ function fetchEspnUfc(int $nowTs, int $maxTs): array
 function fetchEspnF1(int $nowTs, int $maxTs): array
 {
     $url = "https://site.api.espn.com/apis/site/v2/sports/racing/f1/scoreboard";
-    $res = httpGetJson($url);
+    $res = httpGetEspnScoreboard($url, $nowTs, $maxTs);
     if (!$res['ok']) return ['ok' => false, 'reason' => $res['error'], 'items' => []];
 
     $sessionLabels = [
@@ -343,7 +363,7 @@ function fetchEspnTennis(string $tour, int $nowTs, int $maxTs): array
 {
     $code = strtoupper($tour);
     $url = "https://site.api.espn.com/apis/site/v2/sports/tennis/{$tour}/scoreboard";
-    $res = httpGetJson($url);
+    $res = httpGetEspnScoreboard($url, $nowTs, $maxTs);
     if (!$res['ok']) return ['ok' => false, 'reason' => $res['error'], 'items' => []];
 
     $items = [];
@@ -415,6 +435,57 @@ function fetchLaLigaTeams(string $token, string $apiUrl): array
     }
     usort($teams, fn(array $a, array $b): int => strcasecmp($a['name'], $b['name']));
     return $teams;
+}
+
+/**
+ * Construye diccionario `clubs` (normName -> {name, tla, crest}) para que clubes
+ * populares (Boca, River, Bayern, PSG, Arsenal, Inter, Milan...) tengan escudo
+ * incluso cuando no juegan en la ventana de esta semana.
+ */
+function fetchClubCrests(string $token, string $apiUrl, array $seedClubs = []): array
+{
+    $clubs = $seedClubs;
+    $add = static function (string $name, ?string $tla, ?string $crest) use (&$clubs): void {
+        $cleanName = trim($name);
+        $cleanCrest = trim((string) $crest);
+        if ($cleanName === '' || $cleanCrest === '') return;
+        $k = normClubKey($cleanName);
+        if ($k === '') return;
+        $clubs[$k] = [
+            'name'  => $cleanName,
+            'tla'   => $tla !== null && trim($tla) !== '' ? strtoupper(trim($tla)) : strtoupper(substr($k, 0, 3)),
+            'crest' => $cleanCrest,
+        ];
+    };
+
+    // 1) football-data.org (respeta límite 10 req/min con pausa breve; ignora fallos parciales)
+    if ($token !== '' && !str_starts_with($token, 'TU_TOKEN')) {
+        $base = rtrim((string) preg_replace('#/matches/?$#', '', $apiUrl), '/');
+        foreach (array_keys(FD_COMPETITIONS) as $code) {
+            $res = httpGetJson($base . "/competitions/{$code}/teams", ['X-Auth-Token: ' . $token], 10);
+            if ($res['ok'] && is_array($res['data']['teams'] ?? null)) {
+                foreach ($res['data']['teams'] as $t) {
+                    $add((string) ($t['shortName'] ?? $t['name'] ?? ''), $t['tla'] ?? null, $t['crest'] ?? null);
+                }
+            }
+            if ($res['code'] === 429) break; // proteger cuota gratuita
+            usleep(250000);
+        }
+    }
+
+    // 2) ESPN Argentina (Boca Juniors, River Plate)
+    $argRes = httpGetJson('https://site.api.espn.com/apis/site/v2/sports/soccer/arg.1/teams?limit=50', [], 10);
+    if ($argRes['ok']) {
+        $teamList = $argRes['data']['sports'][0]['leagues'][0]['teams'] ?? [];
+        foreach ($teamList as $wrap) {
+            $t = $wrap['team'] ?? [];
+            $logo = $t['logos'][0]['href'] ?? null;
+            $add((string) ($t['shortDisplayName'] ?? $t['displayName'] ?? ''), $t['abbreviation'] ?? null, is_string($logo) ? $logo : null);
+        }
+    }
+
+    ksort($clubs);
+    return $clubs;
 }
 
 function fetchBoxing(int $nowTs, int $maxTs): array
@@ -557,53 +628,64 @@ $footballMaxTs = $nowTs + DAYS_AHEAD_FOOTBALL * 86400;
 $eventsMaxTs   = $nowTs + DAYS_AHEAD_EVENTS * 86400;
 $boxingMaxTs   = $nowTs + DAYS_AHEAD_BOXING * 86400;
 
-$allItems = [];
-$sources  = [];
-$okCount  = 0;
+$allItems     = [];
+$sources      = [];
+$staleSources = [];
+$okCount      = 0;
+$lastGood     = is_array($state['lastGoodBySource'] ?? null) ? $state['lastGoodBySource'] : [];
+
+$collect = static function (string $key, array $res) use (&$allItems, &$sources, &$staleSources, &$okCount, &$lastGood): void {
+    if ($res['ok']) {
+        $okCount++;
+        $sources[$key] = 'ok';
+        $lastGood[$key] = $res['items'];
+        array_push($allItems, ...$res['items']);
+    } elseif (!empty($lastGood[$key]) && is_array($lastGood[$key])) {
+        // Conserva último dato válido si la fuente cae temporalmente
+        $sources[$key] = 'stale: ' . $res['reason'];
+        $staleSources[] = $key;
+        array_push($allItems, ...$lastGood[$key]);
+    } else {
+        $sources[$key] = $res['reason'];
+    }
+};
 
 $fdToken = (string) ($config['api_token'] ?? '');
 $fdUrl   = (string) ($config['api_url'] ?? 'https://api.football-data.org/v4/matches');
-$fd = fetchFootballData($fdToken, $fdUrl, $nowTs, $footballMaxTs);
-$sources['football-data'] = $fd['ok'] ? 'ok' : $fd['reason'];
-if ($fd['ok']) { $okCount++; array_push($allItems, ...$fd['items']); }
+$collect('football-data', fetchFootballData($fdToken, $fdUrl, $nowTs, $footballMaxTs));
 
+$prevOutput = is_file($output) ? json_decode((string) file_get_contents($output), true) : null;
 $laligaTeams = fetchLaLigaTeams($fdToken, $fdUrl);
-if ($laligaTeams === [] && is_file($output)) {
-    $prevJson = json_decode((string) file_get_contents($output), true);
-    if (is_array($prevJson['laligaTeams'] ?? null)) $laligaTeams = $prevJson['laligaTeams'];
+if ($laligaTeams === [] && is_array($prevOutput['laligaTeams'] ?? null)) {
+    $laligaTeams = $prevOutput['laligaTeams'];
+}
+
+// Caché semanal del diccionario de escudos `clubs`
+$clubs = is_array($state['clubs'] ?? null) ? $state['clubs'] : (is_array($prevOutput['clubs'] ?? null) ? $prevOutput['clubs'] : []);
+$clubsAge = $nowTs - (int) ($state['clubsUpdatedAt'] ?? 0);
+if ($clubs === [] || $clubsAge >= CLUBS_CACHE_TTL || $force) {
+    $freshClubs = fetchClubCrests($fdToken, $fdUrl, $clubs);
+    if (count($freshClubs) >= count($clubs) && count($freshClubs) > 0) {
+        $clubs = $freshClubs;
+        $state['clubs'] = $clubs;
+        $state['clubsUpdatedAt'] = $nowTs;
+    }
 }
 
 foreach (ESPN_SOCCER_LEAGUES as $slug => $meta) {
-    $r = fetchEspnSoccer($slug, $meta, $nowTs, $footballMaxTs);
-    $sources[$meta['code']] = $r['ok'] ? 'ok' : $r['reason'];
-    if ($r['ok']) { $okCount++; array_push($allItems, ...$r['items']); }
+    $collect($meta['code'], fetchEspnSoccer($slug, $meta, $nowTs, $footballMaxTs));
 }
 
-$ufc = fetchEspnUfc($nowTs, $eventsMaxTs);
-$sources['UFC'] = $ufc['ok'] ? 'ok' : $ufc['reason'];
-if ($ufc['ok']) { $okCount++; array_push($allItems, ...$ufc['items']); }
+$collect('UFC', fetchEspnUfc($nowTs, $eventsMaxTs));
+$collect('BOX', fetchBoxing($nowTs, $boxingMaxTs));
+$collect('F1', fetchEspnF1($nowTs, $eventsMaxTs));
+$collect('ATP', fetchEspnTennis('atp', $nowTs, $footballMaxTs));
+$collect('WTA', fetchEspnTennis('wta', $nowTs, $footballMaxTs));
+$collect('MOTOGP', fetchMotoGp($nowTs, $eventsMaxTs));
 
-$box = fetchBoxing($nowTs, $boxingMaxTs);
-$sources['BOX'] = $box['ok'] ? 'ok' : $box['reason'];
-if ($box['ok']) { $okCount++; array_push($allItems, ...$box['items']); }
+$state['lastGoodBySource'] = $lastGood;
 
-$f1 = fetchEspnF1($nowTs, $eventsMaxTs);
-$sources['F1'] = $f1['ok'] ? 'ok' : $f1['reason'];
-if ($f1['ok']) { $okCount++; array_push($allItems, ...$f1['items']); }
-
-$atp = fetchEspnTennis('atp', $nowTs, $footballMaxTs);
-$sources['ATP'] = $atp['ok'] ? 'ok' : $atp['reason'];
-if ($atp['ok']) { $okCount++; array_push($allItems, ...$atp['items']); }
-
-$wta = fetchEspnTennis('wta', $nowTs, $footballMaxTs);
-$sources['WTA'] = $wta['ok'] ? 'ok' : $wta['reason'];
-if ($wta['ok']) { $okCount++; array_push($allItems, ...$wta['items']); }
-
-$mgp = fetchMotoGp($nowTs, $eventsMaxTs);
-$sources['MOTOGP'] = $mgp['ok'] ? 'ok' : $mgp['reason'];
-if ($mgp['ok']) { $okCount++; array_push($allItems, ...$mgp['items']); }
-
-if ($okCount === 0) {
+if ($okCount === 0 && $allItems === []) {
     done(502, 'Ninguna fuente respondió', ['sources' => $sources]);
 }
 
@@ -615,16 +697,60 @@ foreach ($allItems as $item) {
 $matches = array_values($byId);
 usort($matches, fn(array $a, array $b): int => [$a['utcDate'], $a['id']] <=> [$b['utcDate'], $b['id']]);
 
-$old = is_file($output) ? json_decode((string) file_get_contents($output), true) : null;
-$changed = !is_array($old) || ($old['matches'] ?? null) !== $matches || ($old['laligaTeams'] ?? null) !== $laligaTeams;
+// Enriquecer `clubs` con cualquier escudo nuevo que traigan los partidos de hoy
+foreach ($matches as $m) {
+    if (($m['sport'] ?? '') !== 'football') continue;
+    foreach ([$m['home'] ?? null, $m['away'] ?? null] as $t) {
+        if (!is_array($t)) continue;
+        $cname = trim((string) ($t['name'] ?? ''));
+        $crest = trim((string) ($t['crest'] ?? ''));
+        if ($cname === '' || $crest === '') continue;
+        $ck = normClubKey($cname);
+        if ($ck !== '' && empty($clubs[$ck]['crest'])) {
+            $clubs[$ck] = [
+                'name'  => $cname,
+                'tla'   => !empty($t['tla']) ? strtoupper((string) $t['tla']) : strtoupper(substr($ck, 0, 3)),
+                'crest' => $crest,
+            ];
+        }
+    }
+}
+ksort($clubs);
+
+// Publicar partidos.json SOLO si cambia el hash de contenido (sin updatedAt ni sources)
+// para mantener estable el ETag en GitHub Pages; salud del cron en status.json aparte.
+$contentPayload = json_encode([
+    'laligaTeams' => $laligaTeams,
+    'clubs'       => $clubs,
+    'matches'     => $matches,
+], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+$contentHash = hash('sha256', $contentPayload);
+$prevHash    = (string) ($prevOutput['hash'] ?? $state['lastContentHash'] ?? '');
+$changed     = !is_file($output) || $contentHash !== $prevHash;
+
 if ($changed) {
     writeAtomic($output, json_encode([
         'schema'      => 2,
+        'hash'        => $contentHash,
         'updatedAt'   => gmdate('Y-m-d\TH:i:s\Z'),
         'source'      => 'multi',
         'sources'     => $sources,
         'laligaTeams' => $laligaTeams,
+        'clubs'       => $clubs,
         'matches'     => $matches,
     ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
+    $state['lastContentHash'] = $contentHash;
 }
-done(200, $changed ? 'Guardado' : 'Sin cambios', ['matches' => count($matches), 'sources' => $sources]);
+
+$statusPath = dirname($output) . '/status.json';
+writeAtomic($statusPath, json_encode([
+    'updatedAt'    => gmdate('Y-m-d\TH:i:s\Z'),
+    'changed'      => $changed,
+    'hash'         => $contentHash,
+    'matches'      => count($matches),
+    'clubs'        => count($clubs),
+    'sources'      => $sources,
+    'staleSources' => $staleSources,
+], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
+
+done(200, $changed ? 'Guardado' : 'Sin cambios', ['matches' => count($matches), 'clubs' => count($clubs), 'stale' => $staleSources, 'sources' => $sources]);
