@@ -660,10 +660,10 @@ if ($laligaTeams === [] && is_array($prevOutput['laligaTeams'] ?? null)) {
     $laligaTeams = $prevOutput['laligaTeams'];
 }
 
-// Caché semanal del diccionario de escudos `clubs`
+// Caché semanal del diccionario de escudos `clubs` (solo refresca si está vacío o supera 7 días)
 $clubs = is_array($state['clubs'] ?? null) ? $state['clubs'] : (is_array($prevOutput['clubs'] ?? null) ? $prevOutput['clubs'] : []);
 $clubsAge = $nowTs - (int) ($state['clubsUpdatedAt'] ?? 0);
-if ($clubs === [] || $clubsAge >= CLUBS_CACHE_TTL || $force) {
+if ($clubs === [] || $clubsAge >= CLUBS_CACHE_TTL) {
     $freshClubs = fetchClubCrests($fdToken, $fdUrl, $clubs);
     if (count($freshClubs) >= count($clubs) && count($freshClubs) > 0) {
         $clubs = $freshClubs;

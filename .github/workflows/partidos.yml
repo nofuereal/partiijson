@@ -17,9 +17,18 @@ jobs:
       name: github-pages
     steps:
       - uses: actions/checkout@v4
-      - run: php sync_partidos.php
+      - name: Restaurar estado publicado (sin secretos)
+        run: |
+          mkdir -p public
+          BASE="https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}"
+          curl -sfL --max-time 10 "$BASE/partidos.json" -o public/partidos.json || rm -f public/partidos.json
+          curl -sfL --max-time 10 "$BASE/state.json" -o state.json || rm -f state.json
+      - run: php sync_partidos.php --force --state=.
         env:
           FOOTBALL_DATA_TOKEN: ${{ secrets.FOOTBALL_DATA_TOKEN }}
+      - name: Publicar estado para el próximo run
+        run: |
+          if [ -f state.json ]; then cp state.json public/state.json; fi
       - uses: actions/upload-pages-artifact@v3
         with:
           path: public
