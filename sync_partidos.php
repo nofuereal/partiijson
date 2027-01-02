@@ -7,7 +7,7 @@ declare(strict_types=1);
  * Fuentes gratuitas:
  *  - football-data.org (requiere FOOTBALL_DATA_TOKEN): PD, CL, PL, SA, BL1, FL1
  *  - ESPN pública (sin clave): Europa League, Conference, Libertadores, Sudamericana,
- *    Liga Argentina (solo Boca Juniors / River Plate), UFC, F1 (sesiones) y Tenis (ATP/WTA)
+ *    Liga Argentina (solo Boca Juniors / River Plate), UFC, F1 (sesiones) y Tenis (ATP)
  *  - TheSportsDB pública (clave gratuita 123): Boxeo (próximas veladas)
  *  - MotoGP PulseLive pública (sin clave): calendario de GPs reales (sin tests)
  *
@@ -194,14 +194,14 @@ function fetchFootballData(string $token, string $apiUrl, int $nowTs, int $maxTs
                 'id'       => $ht['id'] ?? null,
                 'name'     => $ht['shortName'] ?? $ht['name'] ?? 'Por determinar',
                 'fullName' => $ht['name'] ?? null,
-                'tla'      => $ht['tla'] ?? null,
+                'tla'      => isset($ht['tla']) ? trim((string) $ht['tla']) : null,
                 'crest'    => $ht['crest'] ?? null,
             ],
             'away'        => [
                 'id'       => $at['id'] ?? null,
                 'name'     => $at['shortName'] ?? $at['name'] ?? 'Por determinar',
                 'fullName' => $at['name'] ?? null,
-                'tla'      => $at['tla'] ?? null,
+                'tla'      => isset($at['tla']) ? trim((string) $at['tla']) : null,
                 'crest'    => $at['crest'] ?? null,
             ],
             'title'       => null,
@@ -373,8 +373,12 @@ function fetchEspnTennis(string $tour, int $nowTs, int $maxTs): array
         if (!empty($ev['groupings']) && is_array($ev['groupings'])) {
             foreach ($ev['groupings'] as $g) {
                 $gName = (string) ($g['grouping']['displayName'] ?? '');
-                // Priorizar individuales (evitar saturar con dobles)
-                if (stripos($gName, 'double') !== false) continue;
+                $gSlug = (string) ($g['grouping']['slug'] ?? '');
+                $gLabel = trim($gName . ' ' . $gSlug);
+                // Priorizar individuales y evitar mezclar cuadro masculino/femenino en torneos combinados
+                if (stripos($gLabel, 'double') !== false) continue;
+                if ($code === 'ATP' && preg_match('/\bwomen\b|womens/i', $gLabel)) continue;
+                if ($code === 'WTA' && !preg_match('/\bwomen\b|womens/i', $gLabel) && preg_match('/\bmen\b|mens/i', $gLabel)) continue;
                 foreach (($g['competitions'] ?? []) as $c) {
                     $comps[] = $c;
                 }
@@ -680,7 +684,6 @@ $collect('UFC', fetchEspnUfc($nowTs, $eventsMaxTs));
 $collect('BOX', fetchBoxing($nowTs, $boxingMaxTs));
 $collect('F1', fetchEspnF1($nowTs, $eventsMaxTs));
 $collect('ATP', fetchEspnTennis('atp', $nowTs, $footballMaxTs));
-$collect('WTA', fetchEspnTennis('wta', $nowTs, $footballMaxTs));
 $collect('MOTOGP', fetchMotoGp($nowTs, $eventsMaxTs));
 
 $state['lastGoodBySource'] = $lastGood;
