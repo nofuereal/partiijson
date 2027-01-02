@@ -36,10 +36,7 @@ const TENNIS_PLAYERS = [
     'djokovic',
     'sinner',
     'zverev',
-    'medvedev',
-    'sabalenka',
-    'swiatek',
-    'gauff',
+    'medvedev'
 ];
 
 const DAYS_AHEAD_FD       = 7;   // football-data.org solo permite máx. 10 días de rango (hoy + 8 exclusive = 8)
@@ -194,16 +191,18 @@ function fetchFootballData(string $token, string $apiUrl, int $nowTs, int $maxTs
             'utcDate'     => $iso,
             'status'      => $status,
             'home'        => [
-                'id'    => $ht['id'] ?? null,
-                'name'  => $ht['shortName'] ?? $ht['name'] ?? 'Por determinar',
-                'tla'   => $ht['tla'] ?? null,
-                'crest' => $ht['crest'] ?? null,
+                'id'       => $ht['id'] ?? null,
+                'name'     => $ht['shortName'] ?? $ht['name'] ?? 'Por determinar',
+                'fullName' => $ht['name'] ?? null,
+                'tla'      => $ht['tla'] ?? null,
+                'crest'    => $ht['crest'] ?? null,
             ],
             'away'        => [
-                'id'    => $at['id'] ?? null,
-                'name'  => $at['shortName'] ?? $at['name'] ?? 'Por determinar',
-                'tla'   => $at['tla'] ?? null,
-                'crest' => $at['crest'] ?? null,
+                'id'       => $at['id'] ?? null,
+                'name'     => $at['shortName'] ?? $at['name'] ?? 'Por determinar',
+                'fullName' => $at['name'] ?? null,
+                'tla'      => $at['tla'] ?? null,
+                'crest'    => $at['crest'] ?? null,
             ],
             'title'       => null,
             'subtitle'    => null,
@@ -252,10 +251,11 @@ function fetchEspnSoccer(string $slug, array $meta, int $nowTs, int $maxTs): arr
         foreach (($comp['competitors'] ?? []) as $c) {
             $t = $c['team'] ?? [];
             $entry = [
-                'id'    => $t['id'] ?? null,
-                'name'  => $t['shortDisplayName'] ?? $t['displayName'] ?? $t['name'] ?? 'Por determinar',
-                'tla'   => $t['abbreviation'] ?? null,
-                'crest' => $t['logo'] ?? null,
+                'id'       => $t['id'] ?? null,
+                'name'     => $t['shortDisplayName'] ?? $t['displayName'] ?? $t['name'] ?? 'Por determinar',
+                'fullName' => $t['displayName'] ?? $t['name'] ?? null,
+                'tla'      => $t['abbreviation'] ?? null,
+                'crest'    => $t['logo'] ?? null,
             ];
             if (($c['homeAway'] ?? '') === 'home') $home = $entry;
             else $away = $entry;
